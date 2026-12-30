@@ -45,6 +45,8 @@
 #include "qg_blockwidget.h"
 #include "qg_dlgoptionsdrawing.h"
 #include "rs_block.h"
+#include "rs_blocklist.h"
+#include "rs_insert.h"
 #include "rs_line.h"
 #include "rs_spline.h"
 #ifdef Q_OS_UNIX
@@ -76,6 +78,8 @@ struct LC_DockLayoutTestAccess {
         LC_WorkspacesManager().restoreGeometryAndState(workspace, window);
     }
     static QC_ApplicationWindow* createWindow() { return new QC_ApplicationWindow; }
+    static void tile(QC_ApplicationWindow& window) { window.doArrangeWindows(RS2::Tile); }
+    static void raise(QC_ApplicationWindow& window, QMdiSubWindow* mdi) { window.doActivate(mdi); }
     static QMenu* dimensionPopup(QC_ApplicationWindow& window, QG_GraphicView* view, RS_Entity* entity) {
         QStringList actions;
         return window.m_menuFactory->createGraphicViewPopupMenu(view, entity, RS_Vector(0, 0), actions, true);
@@ -841,6 +845,75 @@ TEST_CASE("GUI open publishes a validated native offset only after staging", "[.
         spline |= dynamic_cast<const RS_Spline*>(entity) != nullptr;
     }
     CHECK(spline); CHECK(found == expectNative);
+}
+
+TEST_CASE("A drawing shown next to a block editor follows the block's edits", "[.gui][dock-window][2175]") {
+    DockFixture fixture;
+    auto& window = fixture.window;
+    window.slotFileNewFromDefaultTemplate();
+    auto* drawing = window.getCurrentMDIWindow();
+    REQUIRE(drawing != nullptr);
+    DrawingWindowCleanup cleanup{window, drawing};
+
+    auto* graphic = drawing->getGraphic();
+    REQUIRE(graphic != nullptr);
+    auto* block = new RS_Block(graphic, RS_BlockData("edited", RS_Vector(0., 0.), false));
+    REQUIRE(graphic->getBlockList()->add(block));
+    auto* removed = new RS_Line(block, RS_Vector(0., 0.), RS_Vector(100., 0.));
+    block->addEntity(removed);
+    block->addEntity(new RS_Line(block, RS_Vector(0., 20.), RS_Vector(100., 20.)));
+    const auto insertData = [](const QString& name) {
+        return RS_InsertData(name, RS_Vector(0., 0.), RS_Vector(1., 1.), 0., 1, 1, RS_Vector(0., 0.));
+    };
+    // a block that inserts the edited one, open in an editor of its own
+    auto* outer = new RS_Block(graphic, RS_BlockData("outer", RS_Vector(0., 0.), false));
+    REQUIRE(graphic->getBlockList()->add(outer));
+    auto* nested = new RS_Insert(outer, insertData("edited"));
+    outer->addEntity(nested);
+    auto* insert = new RS_Insert(graphic, insertData("edited"));
+    graphic->addEntity(insert);
+    graphic->updateInserts();
+    outer->updateInserts();
+    REQUIRE(insert->count() == 2);
+    REQUIRE(nested->count() == 2);
+
+    graphic->getBlockList()->activate(outer);
+    window.slotEditActiveBlock();
+    // the block list is that of the active window, and a block editor has none
+    LC_DockLayoutTestAccess::raise(window, drawing);
+    settle();
+    graphic->getBlockList()->activate(block);
+    window.slotEditActiveBlock();
+    auto* editor = window.getCurrentMDIWindow();
+    REQUIRE(editor != nullptr);
+    REQUIRE(editor->getDocument() == block);
+    LC_DockLayoutTestAccess::tile(window);
+    settle();
+
+    const auto remove = [&] {
+        REQUIRE(block->undoableModify(editor->getGraphicView()->getViewPort(), [&](LC_DocumentModificationBatch& ctx) {
+            ctx -= removed;
+            return true;
+        }));
+    };
+
+    // the block editor stays the active window: nothing here activates the drawing
+    remove();
+    settle();
+    CHECK(window.getCurrentMDIWindow() == editor);
+    CHECK(insert->count() == 1);
+    CHECK(nested->count() == 1);
+
+    REQUIRE(block->undo());
+    settle();
+    CHECK(insert->count() == 2);
+    CHECK(nested->count() == 2);
+
+    REQUIRE(block->redo());
+    settle();
+    CHECK(insert->count() == 1);
+    CHECK(nested->count() == 1);
+    CHECK(window.getCurrentMDIWindow() == editor);
 }
 
 TEST_CASE("An MDI window owns and destroys a transferred graphic", "[.gui][dock-window][offset-import][lifetime]") {

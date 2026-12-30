@@ -199,6 +199,7 @@ void QC_MDIWindow::setupGraphicView([[maybe_unused]]const QWidget* parent, const
         }
         setWidget(container);
     }
+    m_graphicView->installEventFilter(this);
 }
 
 void QC_MDIWindow::addWidgetsListeners() {
@@ -514,6 +515,62 @@ void QC_MDIWindow::undoStateChanged([[maybe_unused]] const RS_Document* g, const
         appWin->setRedoEnable(redoAvailable);
         appWin->setUndoEnable(undoAvailable);
     }
+    notifyBlockEdited();
+}
+
+/**
+ * Tells the other windows of the drawing that the block edited in this window has changed (#2175).
+ * Their inserts were rebuilt only when they were activated, so a drawing shown next to the block
+ * kept showing the block as it was.
+ */
+void QC_MDIWindow::notifyBlockEdited() {
+    if (m_parentWindow == nullptr || m_document == nullptr || m_document->rtti() != RS2::EntityBlock) {
+        return;
+    }
+    // activating a window reports the undo state too, without a change
+    const std::uint64_t epoch = m_document->undoStateEpoch();
+    if (epoch == m_notifiedUndoEpoch) {
+        return;
+    }
+    m_notifiedUndoEpoch = epoch;
+
+    m_parentWindow->markInsertsOutdated();
+    // other block editors may show inserts of this block, and a print preview shows the drawing
+    for (QC_MDIWindow* sibling : std::as_const(m_parentWindow->m_childWindows)) {
+        if (sibling != nullptr && sibling != this) {
+            sibling->markInsertsOutdated();
+        }
+    }
+}
+
+/**
+ * The inserts are rebuilt when the view is painted next (see eventFilter()), so a view that is
+ * hidden behind the block editor costs nothing while the block is edited.
+ */
+void QC_MDIWindow::markInsertsOutdated() {
+    if (m_graphicView != nullptr) {
+        m_insertsOutdated = true;
+        m_graphicView->update();
+    }
+}
+
+bool QC_MDIWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (m_insertsOutdated && !m_insertsRefreshQueued && watched == m_graphicView && event->type() == QEvent::Paint) {
+        // not within the paint event, nor within the undo step that is being reported
+        m_insertsRefreshQueued = true;
+        QMetaObject::invokeMethod(this, &QC_MDIWindow::refreshOutdatedInserts, Qt::QueuedConnection);
+    }
+    return QMdiSubWindow::eventFilter(watched, event);
+}
+
+void QC_MDIWindow::refreshOutdatedInserts() {
+    m_insertsRefreshQueued = false;
+    if (!m_insertsOutdated || m_document == nullptr || m_graphicView == nullptr || m_graphicView->isClosing()) {
+        return;
+    }
+    m_insertsOutdated = false;
+    m_document->updateInserts();
+    m_graphicView->redraw();
 }
 
 QString QC_MDIWindow::getFileName() const {

@@ -27,6 +27,7 @@
 #define QC_MDIWINDOW_H
 #include <QMdiSubWindow>
 #include <QPointer>
+#include <cstdint>
 #include <memory>
 
 #include "rs_graphic.h"
@@ -126,9 +127,19 @@ protected:
     QC_MDIWindow *m_parentWindow{nullptr};
     QMdiArea *m_cadMdiArea = nullptr;
 
+    // Undo state of the document when its last change was passed on to the other windows of the drawing.
+    std::uint64_t m_notifiedUndoEpoch = 0;
+    // A block was edited in another window: the inserts shown here are to be rebuilt before they are seen.
+    bool m_insertsOutdated = false;
+    bool m_insertsRefreshQueued = false;
+
     SaveOnClosePolicy m_saveOnClosePolicy = ASK;
     void drawChars() const; // fime - sand - files - refactor and remove from there!
     void closeEvent(QCloseEvent *) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void notifyBlockEdited();
+    void markInsertsOutdated();
+    void refreshOutdatedInserts();
     void addWidgetsListeners();
     void removeWidgetsListeners();
     void setupGraphicView(const QWidget *parent, bool printPreview, LC_ActionContext* actionContext);
